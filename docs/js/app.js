@@ -1184,10 +1184,11 @@ function sheetFechaRealizado(p, alGuardar) {
     const realizado_at = diaAISO(dia);
     if (!puedeCambiarFacturado(p, "la fecha de terminado")) return;
     cerrarSheet();
+    const cambios = { realizado_at, ...mesFacturaAlCambiarFecha(p, realizado_at) };
     try {
-      await conCarga("Guardando…", () => api.actualizarParte(p.id, { realizado_at }));
+      await conCarga("Guardando…", () => api.actualizarParte(p.id, cambios));
       await anotarCambioFacturado(p, "la fecha de terminado");
-      p.realizado_at = realizado_at;
+      Object.assign(p, cambios);
       toast(`Fecha cambiada: cuenta en ${nombreMes(mesEfectivo(p)).toLowerCase()}`, "ok");
       alGuardar?.();
     } catch { /* conCarga avisa */ }
@@ -1196,6 +1197,10 @@ function sheetFechaRealizado(p, alGuardar) {
 const mesDe = (iso) => iso ? new Date(iso).toLocaleDateString("sv-SE").slice(0, 7) : "";
 // El mes en que se factura: el elegido a mano o, si no hay, el mes en que se terminó.
 const mesEfectivo = (p) => p.mes_factura || mesDe(p.realizado_at);
+// Si se cambia la fecha de terminado a otro mes, el mes de factura guardado deja de valer:
+// se quita para que el parte cuente en el mes de la fecha nueva.
+const mesFacturaAlCambiarFecha = (p, realizado_at) =>
+  p.mes_factura && realizado_at && mesDe(realizado_at) !== p.mes_factura ? { mes_factura: null } : {};
 function selectorMesFactura(p) {
   const base = new Date(); base.setDate(15);
   const meses = [];
@@ -2315,6 +2320,7 @@ async function vistaFormulario(id) {
         const tocaFactura = ["importe_valorado", "importe_autorizado"].some((k) => k in f && num(f[k]) !== num(p[k]))
           || ("realizado_at" in f && f.realizado_at && mesDe(f.realizado_at) !== mesDe(p.realizado_at));
         if (tocaFactura && !puedeCambiarFacturado(p, "los importes o la fecha de terminado")) return;
+        if ("realizado_at" in f) Object.assign(f, mesFacturaAlCambiarFecha(p, f.realizado_at));
         await conCarga("Guardando…", () => api.actualizarParte(id, f));
         if (tocaFactura) await anotarCambioFacturado(p, "los importes o la fecha de terminado");
         toast("Guardado", "ok");
