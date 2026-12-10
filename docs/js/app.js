@@ -2227,6 +2227,7 @@ async function vistaFormulario(id) {
     <h1>${id ? "Editar parte" : "Nuevo parte"}</h1><span></span>
   </header>
   ${!id && S.borrador?.archivo ? `<div class="aviso">Revisa los datos leídos antes de guardar. La IA puede equivocarse.</div>` : ""}
+  ${!id && !S.borrador?.archivo ? `<div class="aviso">Solo hace falta la <b>aseguradora</b>; rellena lo que tengas y el resto se completa luego con «Editar datos y cita» o con «Leer documento».</div>` : ""}
   ${!id && S.fotosPendientes?.length ? `<div class="aviso">Al guardar se añadirán también ${S.fotosPendientes.length === 1 ? "1 foto compartida" : S.fotosPendientes.length + " fotos compartidas"}.</div>` : ""}
   <form id="fParte" class="form">
     <div class="tarjeta">
@@ -2449,7 +2450,7 @@ async function vistaParte(id) {
       <button type="button" id="aFoto">📷<span>Fotos</span></button>
       <button type="button" id="aInforme">📄<span>Informe / PDF</span></button>
       <button type="button" id="alTaller">📤<span>Al taller</span></button>
-      <button type="button" id="aDoc">🔄<span>Documento</span></button>
+      <button type="button" id="aDoc" title="Sube el documento del seguro (PDF o foto) y la IA rellena los datos que falten">🔄<span>Leer documento</span></button>
       ${p.estado !== "realizado" && !p.cierre ? '<button type="button" id="finServicio">🏁<span>Fin de servicio</span></button>' : ""}`}
     </div>
   </section>
@@ -2525,7 +2526,7 @@ async function vistaParte(id) {
   $("#aEditar")?.addEventListener("click", () => (location.hash = "/editar/" + p.id));
   $("#aFoto")?.addEventListener("click", () => sheetFotos(p));
   $("#aInforme")?.addEventListener("click", () => flujoInforme(p));
-  $("#aDoc")?.addEventListener("click", () => releerDocumento(p));
+  $("#aDoc")?.addEventListener("click", () => { toast("Elige el PDF o la foto del parte del seguro: la IA rellenará los datos que falten", "info"); releerDocumento(p); });
   $("#cambiarFechaR")?.addEventListener("click", () => sheetFechaRealizado(p, () => vistaParte(p.id)));
   $("#finServicio")?.addEventListener("click", () => sheetCierre(p));
   $("#editarCierre")?.addEventListener("click", () => sheetCierre(p));
