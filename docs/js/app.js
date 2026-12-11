@@ -63,6 +63,8 @@ const verPrecios = () => !esLector() && (api.modo !== "supabase" ? sessionGet("d
 // Mismos permisos que las reglas de Supabase: el historial solo lo edita un admin; fotos y bocetos, su autor o un admin
 const esAdmin = () => !esLector() && (api.modo !== "supabase" || !!S.yo?.es_admin);
 const puedeBorrarFoto = (f) => esAdmin() || f.creado_por === S.yo?.user_id;
+// Cambiar antes/después/otra: como modificar la foto en Supabase (su autor o un admin, nunca un lector); el parte firmado no
+const puedeCambiarTipo = (f) => !esLector() && f.tipo !== "firmado" && puedeBorrarFoto(f);
 function sessionGet(k) { try { return localStorage.getItem("pa_" + k); } catch { return null; } }
 function sessionSet(k, v) { try { localStorage.setItem("pa_" + k, v); } catch { /* nada */ } }
 
@@ -1568,6 +1570,9 @@ async function extraerConReintento(b64, mime, aviso = () => {}) {
   }
 }
 
+// Lado mayor de la foto que se manda a la IA: el modelo la lee hasta 2576 px (las cifras pequeñas salen mejor)
+const LADO_IA = 2576;
+
 async function leerConIA(lectura, mime, aviso = () => {}) {
   let datos = await extraerConReintento(await blobABase64(lectura), mime, aviso);
   if (mime === "application/pdf") return { datos, lectura, giro: 0 };
@@ -1594,6 +1599,29 @@ function avisosLectura(d = {}) {
   return out;
 }
 
+// Campos leídos por la IA que no cuadran con el formato de su aseguradora: { campo: motivo }
+function camposDudosos(d = {}) {
+  const out = {}, sin = (x) => String(x || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+  const aseg = sin(d.aseguradora), exp = String(d.expediente || "").replace(/\s/g, ""), enc = String(d.num_encargo || "").replace(/\s/g, "");
+  if (aseg.includes("santaluc")) {
+    if (exp && !/^91\d{7}$/.test(exp)) out.expediente = "El nº de expediente de Santalucía tiene 9 cifras y empieza por 91";
+    if (enc && !/^\d{8}$/.test(enc)) out.num_encargo = "El nº de encargo de Santalucía tiene 8 cifras, sin letras";
+  } else if (aseg.includes("iris")) {
+    if (exp && !/^IM\d{8}$/i.test(exp)) out.expediente = "El expediente de Iris Global es IM y 8 cifras";
+  } else if (aseg.includes("mapfre")) {
+    if (exp && !/^V\d{8}$/i.test(exp)) out.expediente = "El expediente de Mapfre es V y 8 cifras";
+  }
+  if (enc && /\d{1,2}\/\d{1,2}\/\d{2,4}/.test(enc)) out.num_encargo = "El nº de encargo parece una fecha";
+  if (exp && enc && exp === enc) out.num_encargo = "El nº de encargo es igual que el expediente";
+  for (const [k, txt] of [["telefono", "El teléfono"], ["telefono2", "El teléfono 2"], ["perjudicado_telefono", "El teléfono del perjudicado"]]) {
+    const t = String(d[k] || "").replace(/[\s.\-]/g, "");
+    if (t && !/^(\+?34)?[6-9]\d{8}$/.test(t)) out[k] = `${txt} no tiene 9 cifras`;
+  }
+  const nom = sin(d.nombre);
+  if (nom && (/mapfre|mafre|santaluc|iris global|\bs\.\s?a\.?$|\*|\bfalta\b|\burgente\b/.test(nom))) out.nombre = "El nombre parece la aseguradora o una nota, no el cliente";
+  return out;
+}
+
 async function procesarArchivo(file) {
   if (!file) return;
   if (esLector()) return toast("Tu usuario es de solo lectura: no puede crear partes", "error");
@@ -1608,7 +1636,7 @@ async function procesarArchivo(file) {
       if (!recorte) return;                                   // cancelado
       cargando(true, "Preparando foto…");
       blob = await comprimirImagen(grande, 2000, 0.85);       // se guarda la foto entera
-      lectura = recorte === grande ? blob : await comprimirImagen(recorte, 2000, 0.88);
+      lectura = await comprimirImagen(recorte, LADO_IA, 0.88); // la IA la lee con más detalle
     }
     if (lectura.size > 9.5 * 1024 * 1024) throw new Error("El archivo pesa demasiado (máx. 9 MB)");
     cargando(true, "Leyendo el parte con IA…");
@@ -1956,10 +1984,10 @@ async function procesarLote() {
       try {
         const esPDF = it.file.type === "application/pdf" || /\.pdf$/i.test(it.file.name);
         it.mime = esPDF ? "application/pdf" : "image/jpeg";
-        it.blob = esPDF ? it.file : await comprimirImagen(it.file, 2000, 0.85);
-        if (it.blob.size > 9.5 * 1024 * 1024) throw new Error("pesa más de 9 MB");
-        const r = await leerConIA(it.blob, it.mime);
-        it.blob = r.lectura; it.giro = r.giro;
+        const lec = esPDF ? it.file : await comprimirImagen(it.file, LADO_IA, 0.88);
+        if (lec.size > 9.5 * 1024 * 1024) throw new Error("pesa más de 9 MB");
+        const r = await leerConIA(lec, it.mime);
+        it.blob = esPDF ? it.file : await comprimirImagen(it.file, 2000, 0.85, r.giro); it.giro = r.giro;
         it.datos = normalizar(r.datos);
         it.rep = await analizarRepeticion(it.datos).catch(() => null);
         it.estado = "ok";
@@ -2218,15 +2246,16 @@ async function vistaFormulario(id) {
     if (!p.fecha_encargo && !S.borrador.archivo) p.fecha_encargo = new Date().toLocaleDateString("sv-SE");
   }
   const opcAseg = [...new Set([...CFG.ASEGURADORAS, p.aseguradora].filter(Boolean))];
+  const dud = !id && S.borrador?.archivo ? camposDudosos(p) : {};
   const campo = (n, label, tipo = "text", extra = "") =>
-    `<label>${label}<input name="${n}" type="${tipo}" value="${esc(p[n] ?? "")}" ${extra}></label>`;
+    `<label>${label}<input name="${n}" type="${tipo}" value="${esc(p[n] ?? "")}" ${dud[n] ? `class="dudoso" title="${esc(dud[n])}"` : ""} ${extra}></label>`;
 
   app.innerHTML = `
   <header class="barra">
     <button class="icono" id="volver" aria-label="Volver">${I.back}</button>
     <h1>${id ? "Editar parte" : "Nuevo parte"}</h1><span></span>
   </header>
-  ${!id && S.borrador?.archivo ? `<div class="aviso">Revisa los datos leídos antes de guardar. La IA puede equivocarse.</div>` : ""}
+  ${!id && S.borrador?.archivo ? `<div class="aviso">Revisa los datos leídos antes de guardar. La IA puede equivocarse.${Object.keys(dud).length ? `<br><b>Mira con el papel los campos en ámbar:</b><br>${Object.entries(dud).filter(([k]) => k !== "telefono").map(([, t]) => "· " + esc(t)).concat(dud.telefono ? ["· El teléfono (avisado más abajo)"] : []).join("<br>")}` : ""}</div>` : ""}
   ${!id && !S.borrador?.archivo ? `<div class="aviso">Solo hace falta la <b>aseguradora</b>; rellena lo que tengas y el resto se completa luego con «Editar datos y cita» o con «Leer documento».</div>` : ""}
   ${!id && S.fotosPendientes?.length ? `<div class="aviso">Al guardar se añadirán también ${S.fotosPendientes.length === 1 ? "1 foto compartida" : S.fotosPendientes.length + " fotos compartidas"}.</div>` : ""}
   <form id="fParte" class="form">
@@ -2293,6 +2322,8 @@ async function vistaFormulario(id) {
   $("#volver").onclick = $("#cancelar").onclick = () => { if (S.antesDeSalir && !S.antesDeSalir()) return; S.antesDeSalir = null; history.back(); };
   if (!id && (S.borrador?.archivo || S.fotosPendientes?.length)) avisoRepetido(p);
   // Sin aseguradora elegida, se deduce por la forma del expediente (V… Mapfre, IM… Iris, 91… Santalucía, AS. Asyrep)
+  // Al corregir un campo marcado en ámbar deja de estarlo
+  $$("#fParte input.dudoso").forEach((el) => el.addEventListener("input", () => el.classList.remove("dudoso"), { once: true }));
   $("#fParte [name=expediente]").addEventListener("change", () => {
     const sa = $("#fParte [name=aseguradora]"), a = asegDeExpediente($("#fParte [name=expediente]").value);
     if (!sa.value && a && [...sa.options].some((o) => o.value === a)) { sa.value = a; sa.dispatchEvent(new Event("change")); toast(`Aseguradora: ${a} (por el nº de expediente)`); }
@@ -2585,6 +2616,45 @@ function plantilla(t, p) {
 
 // Bocetos: dibujos internos (se guardan como fotos de tipo "boceto" y nunca salen en informes)
 const fotosDe = (p) => (p.fotos || []).filter((f) => f.tipo !== "boceto");
+// Orden de las fotos en la ficha y al enviarlas: parte firmado, antes, después y otras (cada grupo por fecha)
+const ORDEN_FOTOS = { firmado: 0, antes: 1, despues: 2, otra: 3 };
+const ordenarFotos = (fs) => [...fs].sort((x, y) => ((ORDEN_FOTOS[x.tipo] ?? 3) - (ORDEN_FOTOS[y.tipo] ?? 3)) || String(x.created_at).localeCompare(String(y.created_at)));
+// Chrome en Android no deja compartir más de 10 archivos (ni más de 50 MB) de una vez: da «Permission denied».
+// Se reparten en tandas, en el mismo orden, y cada tanda se manda con un toque (compartir necesita un toque cada vez).
+const MAX_ARCHIVOS_TANDA = 10, MAX_BYTES_TANDA = 45 * 1024 * 1024;
+function tandasArchivos(files) {
+  const out = [];
+  for (const f of files) {
+    const t = out.at(-1);
+    if (t && t.length < MAX_ARCHIVOS_TANDA && t.reduce((a, x) => a + x.size, 0) + f.size <= MAX_BYTES_TANDA) t.push(f);
+    else out.push([f]);
+  }
+  return out;
+}
+// Botón que comparte las fotos por tandas: «Enviar las 14 fotos» → «Enviar fotos 11 a 14 (2.ª tanda)». antesDeLaPrimera()
+// se llama solo en el primer toque (copiar el texto). Devuelve una función que pinta el rótulo del botón.
+function botonTandas(btn, files, rotulo, antesDeLaPrimera) {
+  const tandas = tandasArchivos(files);
+  let i = 0;
+  const pintar = () => {
+    const b = btn.querySelector("b"), sm = btn.querySelector("small");
+    if (tandas.length === 1) return;
+    const desde = tandas.slice(0, i).reduce((a, t) => a + t.length, 0) + 1, hasta = desde + (tandas[i] || []).length - 1;
+    if (i >= tandas.length) { b.textContent = "✅ Todas enviadas"; if (sm) sm.textContent = "Toca otra vez para mandarlas de nuevo desde la primera"; return; }
+    b.textContent = `Enviar fotos ${desde} a ${hasta} (tanda ${i + 1} de ${tandas.length})`;
+    if (sm) sm.textContent = i === 0 ? `WhatsApp solo deja ${MAX_ARCHIVOS_TANDA} de una vez: van en ${tandas.length} tandas, en orden. ${rotulo}` : "Vuelve aquí y toca para mandar la siguiente tanda al mismo chat";
+  };
+  pintar();
+  btn.addEventListener("click", async () => {
+    if (i >= tandas.length) i = 0;
+    if (i === 0 && antesDeLaPrimera) await antesDeLaPrimera();
+    try { await navigator.share({ files: tandas[i] }); i++; pintar(); }
+    catch (e) {
+      if (e.name === "AbortError") return;
+      toast("No se pudo compartir: " + (e.name === "NotAllowedError" ? "el móvil no ha dejado mandar estas fotos. Prueba otra vez o descárgalas." : e.message), "error");
+    }
+  });
+}
 const bocetosDe = (p) => (p.fotos || []).filter((f) => f.tipo === "boceto");
 const cargarBoceto = () => import("./boceto.js");
 
@@ -2641,7 +2711,7 @@ function pintarBocetos(p) {
 async function pintarFotos(p) {
   pintarBocetos(p);
   const cont = $("#fotos");
-  const fotos = fotosDe(p).sort((x, y) => (y.tipo === "firmado") - (x.tipo === "firmado"));   // el parte firmado, el primero
+  const fotos = ordenarFotos(fotosDe(p));   // parte firmado, antes, después y otras
   if (!fotos.length) return;
   const etiquetas = { antes: "Antes", despues: "Después", firmado: "📄 Parte firmado", otra: "" };
   cont.innerHTML = fotos.map((f) => `
@@ -2653,6 +2723,7 @@ async function pintarFotos(p) {
     fig.querySelector("img").addEventListener("click", () => {
       const s = abrirSheet(`
         <h2>Foto</h2>
+        ${puedeCambiarTipo(f) ? `<p class="suave" style="margin:0 0 .3em">Esta foto es de:</p><div class="seg" id="fTipo">${[["antes", "Antes"], ["despues", "Después"], ["otra", "Otra"]].map(([v, n]) => `<button type="button" data-v="${v}" class="${f.tipo === v ? "on" : ""}">${n}</button>`).join("")}</div>` : ""}
         <div class="lista-botones">
           <button class="btn ancho" id="fVer">👁 Verla en grande</button>
           <button class="btn ancho" id="fDibujar">✏️ Dibujar encima (medidas, daños…)</button>
@@ -2662,6 +2733,11 @@ async function pintarFotos(p) {
         <p class="suave">El dibujo se guarda aparte, en Bocetos (interno). La foto original no se toca.</p>`);
       $("#fVer", s).onclick = async () => { cerrarSheet(); window.open(await api.urlArchivo(f.path), "_blank"); };
       $("#fGirar", s)?.addEventListener("click", () => enderezarFoto(p, f));
+      $$("#fTipo button", s).forEach((bt) => bt.addEventListener("click", async () => {
+        if (bt.dataset.v === f.tipo) return;
+        try { await conCarga("Cambiando…", () => api.cambiarTipoFoto(f, bt.dataset.v)); } catch { return; }
+        cerrarSheet(); toast(`Foto pasada a «${bt.textContent}»`, "ok"); vistaParte(p.id);
+      }));
       $("#fDibujar", s).onclick = async () => {
         cerrarSheet();
         let fondo;
@@ -2722,7 +2798,7 @@ function sheetTaller(p) {
       ${p.telefono ? check("tel", "1", "Teléfono del cliente", false) : ""}
       ${lineas.length ? check("trabajos", "1", `Trabajos del parte (${lineas.length} código${lineas.length === 1 ? "" : "s"}, sin precios)`, true) : ""}
       ${bocetos.length ? `<b>Bocetos</b>${bocetos.map((f, i) => check("img", f.id, `Boceto ${i + 1} · ${fFecha(f.created_at)}`, true)).join("")}` : ""}
-      ${fotos.length ? `<b>Fotos</b>${fotos.map((f, i) => check("img", f.id, `${etiqueta[f.tipo] || "Foto"} ${i + 1} · ${fFecha(f.created_at)}`, false)).join("")}` : ""}
+      ${fotos.length ? `<b>Fotos</b>${ordenarFotos(fotos).map((f, i) => check("img", f.id, `${etiqueta[f.tipo] || "Foto"} ${i + 1} · ${fFecha(f.created_at)}`, false)).join("")}` : ""}
       ${notas.length ? `<b>Notas del historial</b>${notas.map((e) => check("nota", e.id, esc(e.nota.length > 90 ? e.nota.slice(0, 90) + "…" : e.nota), false)).join("")}` : ""}
       <label>Medidas, acabados, colores…<textarea name="extra" rows="4" placeholder="Ej.: hueco 82 × 203 cm, roble natural, tirador negro"></textarea></label>
       <div class="pie-form"><button type="button" class="btn" data-cerrar>Cancelar</button><button type="submit" class="btn primario">Preparar</button></div>
@@ -2740,20 +2816,20 @@ function sheetTaller(p) {
     if (notasElegidas.length) L.push("", "*Notas:*", ...notasElegidas.map((e) => `- ${e.nota.trim()}`));
     const extra = (f.get("extra") || "").trim();
     if (extra) L.push("", "*Medidas / acabados:*", extra);
-    const elegidas = [...bocetos, ...fotos].filter((x) => f.getAll("img").includes(String(x.id)));
+    const elegidas = [...bocetos, ...ordenarFotos(fotos)].filter((x) => f.getAll("img").includes(String(x.id)));
     let files = [];
     try {
       files = await conCarga("Preparando imágenes…", () => Promise.all(elegidas.map(async (x, i) => {
         const b = await api.descargarArchivo(x.path);
         const ext = (b.type || "").includes("png") ? "png" : "jpg";
-        return new File([b], `${x.tipo === "boceto" ? "boceto" : "foto"}_${i + 1}.${ext}`, { type: b.type || "image/jpeg" });
+        return new File([b], `${String(i + 1).padStart(2, "0")}_${x.tipo === "boceto" ? "boceto" : ({ firmado: "parte-firmado", antes: "antes", despues: "despues" }[x.tipo] || "foto")}.${ext}`, { type: b.type || "image/jpeg" });
       })));
     } catch { return; }
     enviarAlTaller(L.join("\n"), files);
   });
 }
 function enviarAlTaller(texto, files) {
-  const puedeFotos = files.length && navigator.canShare?.({ files });
+  const puedeFotos = files.length && navigator.canShare?.({ files: tandasArchivos(files)[0] });
   const s = abrirSheet(`
     <h2>📤 Enviar al taller</h2>
     <label>Mensaje<textarea id="txtTaller" rows="9">${esc(texto)}</textarea></label>
@@ -2765,11 +2841,13 @@ function enviarAlTaller(texto, files) {
     </div>`);
   const txt = () => $("#txtTaller", s).value;
   const copiar = async () => { try { await navigator.clipboard.writeText(txt()); return true; } catch { return false; } };
-  $("#tFotos", s)?.addEventListener("click", async () => {
+  if (!puedeFotos) $("#tFotos", s)?.addEventListener("click", async () => {
     const copiado = await copiar();
-    if (!puedeFotos) { files.forEach((x) => descargar(x, x.name)); toast(copiado ? "Imágenes descargadas y texto copiado" : "Imágenes descargadas", "ok"); return; }
+    files.forEach((x) => descargar(x, x.name)); toast(copiado ? "Imágenes descargadas y texto copiado" : "Imágenes descargadas", "ok");
+  });
+  else if ($("#tFotos", s)) botonTandas($("#tFotos", s), files, "El texto se copia al tocar la primera.", async () => {
+    const copiado = await copiar();
     toast(copiado ? "Texto copiado: en WhatsApp mantén pulsado «Añade un comentario» y pega" : "No se pudo copiar el texto: usa luego «Solo el texto»", copiado ? "ok" : "error");
-    try { await navigator.share({ files }); } catch (e) { if (e.name !== "AbortError") toast("No se pudo compartir: " + e.message, "error"); }
   });
   // Enlace sin número: WhatsApp deja elegir el chat o el grupo (y el móvil, con qué WhatsApp abrirlo si hay dos)
   $("#tTexto", s).addEventListener("click", () => { location.href = "https://wa.me/?text=" + encodeURIComponent(txt()); });
@@ -2905,7 +2983,7 @@ function releerDocumento(p) {
         const grande = await comprimirImagen(file, 3000, 0.92);
         const recorte = await recortarImagen(grande); if (!recorte) return;
         blob = await comprimirImagen(grande, 2000, 0.85);
-        lectura = recorte === grande ? blob : await comprimirImagen(recorte, 2000, 0.88);
+        lectura = await comprimirImagen(recorte, LADO_IA, 0.88);
       }
       const r = await conCarga("Leyendo con IA…", () => leerConIA(lectura, mime));
       if (r.giro) blob = blob === lectura ? r.lectura : await girarImagen(blob, r.giro);
@@ -3305,12 +3383,12 @@ function fotosParaEnvio(p, sel) {
   const fotos = fotosDe(p).filter((f) => f.tipo !== "firmado");   // los bocetos son internos: nunca se envían
   if (p.estado === "realizado") {
     const firmado = firmadoDe(p);
-    const de = { firmado: firmado ? [firmado] : [], antes: fotos.filter((f) => f.tipo === "antes"),
-      despues: fotos.filter((f) => f.tipo === "despues"), otra: fotos.filter((f) => !["antes", "despues"].includes(f.tipo)) };
+    const de = { firmado: firmado ? [firmado] : [], antes: ordenarFotos(fotos.filter((f) => f.tipo === "antes")),
+      despues: ordenarFotos(fotos.filter((f) => f.tipo === "despues")), otra: ordenarFotos(fotos.filter((f) => !["antes", "despues"].includes(f.tipo))) };
     if (!sel) return de;
     return GRUPOS_ENVIO.flatMap(([k]) => (sel[k] ? de[k] : []));
   }
-  return fotos.filter((f) => f.tipo !== "despues");
+  return ordenarFotos(fotos.filter((f) => f.tipo !== "despues"));
 }
 
 async function flujoInforme(pIn) {
@@ -3361,14 +3439,16 @@ async function enviarMensaje(p, precios, fotosSel) {
         let n = 0;
         for (const f of fotosSel) {
           const b = await api.descargarArchivo(f.path);
-          if (b) out.push(new File([b], `${(p.expediente || "parte").replace(/[^\w-]/g, "")}_${++n}.jpg`, { type: b.type || "image/jpeg" }));
+          // Número de 2 cifras y tipo en el nombre: el orden se mantiene aunque se ordenen por nombre
+          const tipoN = { firmado: "parte-firmado", antes: "antes", despues: "despues" }[f.tipo] || "foto";
+          if (b) out.push(new File([b], `${(p.expediente || "parte").replace(/[^\w-]/g, "")}_${String(++n).padStart(2, "0")}_${tipoN}.jpg`, { type: b.type || "image/jpeg" }));
         }
         return out;
       });
     } catch { files = []; }
   }
   const { tel, nombre: quien } = destinoDe(p);
-  const puedeFotos = files.length && navigator.canShare && navigator.canShare({ files });
+  const puedeFotos = files.length && navigator.canShare?.({ files: tandasArchivos(files)[0] });
   cerrarSheet();
   const s = abrirSheet(`
     <h2>Mensaje para ${esc(quien)}</h2>
@@ -3381,15 +3461,11 @@ async function enviarMensaje(p, precios, fotosSel) {
     </div>
     ${files.length && !puedeFotos ? '<p class="suave">Este navegador no deja adjuntar fotos directamente: envía el texto y adjunta las fotos desde la galería.</p>' : ""}`);
   const txt = () => $("#txtMsg", s).value;
-  $("#msgFotos", s)?.addEventListener("click", async () => {
-    // Sin "text": si se pasa, WhatsApp lo repite en cada foto. Las fotos van en grupo y el texto se pega una sola vez.
-    try {
-      let copiado = false;
-      try { await navigator.clipboard.writeText(txt()); copiado = true; } catch { /* sin permiso */ }
-      toast(copiado ? "Texto copiado: en WhatsApp mantén pulsado «Añade un comentario» y pega" : "No se pudo copiar el texto: usa luego «Solo el texto»", copiado ? "ok" : "error");
-      await navigator.share({ files });
-    }
-    catch (e) { if (e.name !== "AbortError") toast("No se pudo compartir: " + e.message, "error"); }
+  // Sin "text": si se pasa, WhatsApp lo repite en cada foto. Las fotos van en grupo y el texto se pega una sola vez.
+  if ($("#msgFotos", s)) botonTandas($("#msgFotos", s), files, "El texto se copia al tocar la primera.", async () => {
+    let copiado = false;
+    try { await navigator.clipboard.writeText(txt()); copiado = true; } catch { /* sin permiso */ }
+    toast(copiado ? "Texto copiado: en WhatsApp mantén pulsado «Añade un comentario» y pega" : "No se pudo copiar el texto: usa luego «Solo el texto»", copiado ? "ok" : "error");
   });
   $("#msgSolo", s)?.addEventListener("click", () => { location.href = linkWhatsApp(tel, txt()); });
   $("#msgCopiar", s).onclick = async () => {

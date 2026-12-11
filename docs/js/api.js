@@ -181,6 +181,11 @@ function crearApiSupabase() {
     async descargarArchivo(path) { return ok(await sb.storage.from(BUCKET).download(path)); },
     // created_at opcional: al enderezar una foto, la nueva conserva la fecha de la original (mismo sitio en la ficha y los informes)
     async anadirFoto(parte_id, path, tipo, created_at) { return ok(await sb.from("fotos").insert({ parte_id, path, tipo, ...(created_at ? { created_at } : {}) }).select().single()); },
+    // Cambiar una foto de antes a después (o a otra): solo el registro, el archivo no se toca
+    async cambiarTipoFoto(foto, tipo) {
+      const r = ok(await sb.from("fotos").update({ tipo }).eq("id", foto.id).select("id"));
+      if (!r.length) throw new Error("No se ha podido cambiar la foto (¿tienes permiso?)");
+    },
     async borrarFoto(foto) {
       // Primero el registro y después el archivo: si falla el archivo queda un archivo sin usar, nunca una foto rota en la ficha
       const r = ok(await sb.from("fotos").delete().eq("id", foto.id).select("id"));
@@ -315,6 +320,7 @@ function crearApiDemo() {
     async anadirFoto(parte_id, path, tipo, created_at) {
       const f = { id: db.seq++, parte_id, path, tipo, created_at: created_at || ahora(), creado_por: YO.user_id }; db.fotos.push(f); guardar(); return f;
     },
+    async cambiarTipoFoto(foto, tipo) { const f = db.fotos.find((x) => x.id === foto.id); if (f) f.tipo = tipo; guardar(); },
     async borrarFoto(foto) { db.fotos = db.fotos.filter((f) => f.id !== foto.id); archivos.delete(foto.path); guardar(); },
     async listarTarifa() { return db.tarifa ?? []; },
     async guardarCodigo(c) { db.tarifa ??= []; const i = db.tarifa.findIndex((x) => x.codigo === c.codigo); if (i >= 0) db.tarifa[i] = { ...db.tarifa[i], ...c }; else db.tarifa.push(c); guardar(); },
