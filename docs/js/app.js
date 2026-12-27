@@ -4022,6 +4022,25 @@ api.onAuth(async (ses, evento) => {
 });
 
 if ("serviceWorker" in navigator && location.protocol === "https:") {
-  navigator.serviceWorker.register("sw.js").catch(() => {});
+  const swc = navigator.serviceWorker;
+  swc.register("sw.js").catch(() => {});
+  // La app abre desde la copia guardada; si por detrás llega una versión nueva, se avisa para recargar.
+  const avisoVersion = () => {
+    if (document.getElementById("aviso-version")) return;
+    const b = document.createElement("button");
+    b.id = "aviso-version"; b.type = "button";
+    b.textContent = "Actualización lista · toca para recargar";
+    b.style.cssText = "position:fixed;left:50%;bottom:calc(16px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:99999;"
+      + "background:#0017BF;color:#fff;border:0;border-radius:999px;padding:12px 20px;font:600 15px system-ui,sans-serif;box-shadow:0 6px 20px rgba(0,0,0,.25)";
+    b.onclick = () => location.reload();
+    document.body.appendChild(b);
+  };
+  swc.addEventListener("message", (ev) => { if (ev.data && ev.data.tipo === "actualizacion") avisoVersion(); });
+  let habia = !!swc.controller;
+  swc.addEventListener("controllerchange", () => { if (habia) avisoVersion(); habia = true; });
+  // Al volver a la app después de un rato, mira si hay versión nueva.
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") swc.getRegistration().then((r) => r && r.update()).catch(() => {});
+  });
 }
 router();

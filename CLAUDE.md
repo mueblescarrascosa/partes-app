@@ -30,7 +30,7 @@ PWA en español para gestionar partes de siniestros de aseguradoras (Mapfre, San
 - `docs/js/app.js` (~3100 líneas) → toda la interfaz. Router por hash (`router()`: `#/`, `#/parte/<id>`, `#/editar/<id>`, `#/lineas/<id>/<tipo>`, `#/agenda`, `#/revision`, `#/lote`, `#/facturacion`, `#/tarifa`, `#/ajustes`, `#/papelera`, `#/compartido`). Cada vista es una función `vistaXxx()` que rellena `#app` con `innerHTML` (escapar siempre con `esc()`); los paneles inferiores son `sheetXxx()` vía `abrirSheet()`. Estado global en el objeto `S`; preferencias del usuario en `localStorage` con prefijo `pa_` (`sessionGet`/`sessionSet`).
 - `docs/js/util.js` → utilidades compartidas, incluida la lista `ESTADOS` (fases: recibido → contactado → visitado → valorado → autorizado → realizado).
 - `docs/js/pdf.js` y `docs/js/boceto.js` se importan de forma dinámica solo cuando se necesitan.
-- `docs/sw.js` → caché "red primero" y además recibe archivos compartidos desde otras apps (POST a `/compartir`, Web Share Target del manifest) y los deja en la caché `partes-compartido` para la vista `#/compartido`.
+- `docs/sw.js` → caché "caché primero": responde al instante con la copia guardada y por detrás pide el archivo al servidor (`no-cache`); si cambió (ETag/Last-Modified) lo guarda y manda `{tipo:"actualizacion"}` a la app, que enseña «Actualización lista · toca para recargar» (también al cambiar de service worker). Además recibe archivos compartidos desde otras apps (POST a `/compartir`, Web Share Target del manifest) y los deja en la caché `partes-compartido` para la vista `#/compartido`.
 
 ### Conceptos de dominio que cruzan varios archivos
 
