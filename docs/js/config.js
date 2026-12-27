@@ -6,8 +6,8 @@
 // ============================================================
 window.APP_CONFIG = {
   // Versión de la app y autor (se muestra en el pie de la app)
-  VERSION: "2.25.0",
-  FECHA_VERSION: "27/12/2026",
+  VERSION: "2.26.0",
+  FECHA_VERSION: "28/12/2026",
   AUTOR: "Alfonso Carrascosa Martínez",
   IDEA: "José Carlos Carrascosa Martínez",
   HECHA_CON: "Desarrollada con ayuda de Claude (Anthropic)",

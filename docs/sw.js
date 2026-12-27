@@ -1,8 +1,8 @@
 // Service worker: permite instalar la app y abrirla sin conexión (la última versión cargada).
-const CACHE = "partes-v59";
+const CACHE = "partes-v60";
 const COMPARTIDO = "partes-compartido";
 const BASE = ["./", "index.html", "styles.css", "js/app.js", "js/api.js", "js/util.js", "js/pdf.js", "js/boceto.js", "js/config.js",
-"manifest.webmanifest", "icons/icon-192.png"];
+"manifest.webmanifest", "icons/icon-192.png", "pin.js"];
 
 self.addEventListener("install", (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(BASE)).then(() => self.skipWaiting())); });
 // Solo se borran las cachés propias (partes-*): en la misma web (mueblescarrascosa.github.io) hay otras apps con las suyas

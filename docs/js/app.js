@@ -200,6 +200,7 @@ function funcionesApp() {
     { g: "Ajustes y copias", i: "💾", t: "Copia de seguridad", d: "Descarga los datos de todos los partes", f: copiaSeguridad, si: admin, k: "backup" },
     { g: "Ajustes y copias", i: "🗂️", t: "Copia completa con archivos (ZIP)", d: "Datos, documentos, fotos y firmas", f: copiaCompleta, si: admin, k: "backup zip fotos" },
     { g: "Mi cuenta", i: "🔑", t: "Cambiar contraseña", f: cambiarPassword, si: real, k: "clave password" },
+    { g: "Mi cuenta", i: "🔢", t: window.PinApp?.tienePin() ? "Cambiar PIN" : "Crear PIN", d: "Para abrir la app sin la contraseña", f: () => window.PinApp?.cambiar(), si: real && !!window.PinApp, k: "pin bloqueo" },
     { g: "Mi cuenta", i: "📲", t: "Instalar como app", d: "Icono en la pantalla de inicio", f: instalarApp, si: !yaInstalada(), k: "instalar" },
     { g: "Mi cuenta", i: "👁", t: lector ? "Demo: volver a usuario normal" : "Demo: simular usuario de solo lectura", f: () => { sessionSet("demoLector", lector ? "0" : "1"); location.hash = "/"; router(); }, si: !real },
     { g: "Mi cuenta", i: "🚪", t: "Cerrar sesión", f: async () => { await api.salir(); S.yo = null; router(); }, si: real, k: "salir" },
@@ -1503,6 +1504,7 @@ function menuUsuario() {
       ${S.yo?.es_admin ? '<button class="btn primario ancho" id="irAjustes">⚙️ Ajustes y usuarios</button>' : ""}
       ${esAdmin() ? '<button class="btn ancho" id="irFact">💶 Facturación mensual</button>' : ""}
       ${api.modo === "supabase" ? '<button class="btn ancho" id="cambiarPw">Cambiar contraseña</button>' : ""}
+      ${api.modo === "supabase" && window.PinApp ? `<button class="btn ancho" id="cambiarPin">${window.PinApp.tienePin() ? "Cambiar PIN" : "Crear PIN"}</button>` : ""}
       ${yaInstalada() ? "" : '<button class="btn ancho" id="instalarMenu">Instalar como app</button>'}
       ${esLector() ? "" : `<button class="btn ancho" id="irPapelera">🗑 Papelera (partes borrados)</button>
       <button class="btn ancho" id="exportar">Exportar partes (CSV)</button>`}
@@ -1519,6 +1521,7 @@ function menuUsuario() {
   $("#irFact", s)?.addEventListener("click", () => { cerrarSheet(); location.hash = "/facturacion"; });
   $("#instalarMenu", s)?.addEventListener("click", instalarApp);
   $("#cambiarPw", s)?.addEventListener("click", cambiarPassword);
+  $("#cambiarPin", s)?.addEventListener("click", () => { cerrarSheet(); window.PinApp?.cambiar(); });
 }
 
 function exportarCSV() {
