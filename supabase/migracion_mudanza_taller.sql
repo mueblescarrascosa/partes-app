@@ -1,0 +1,10 @@
+-- migracion_mudanza_taller.sql (28/12/2026)
+-- Esta base pasa a llamarse «trabajo» y acoge también Facturas, Libreta taller y Cocinas (antes en la base personal,
+-- ezbzllaowdcouwtretdg). Sus tablas son de un solo dueño (user_id = auth.uid()): el equipo de Partes no las ve.
+-- Facturas exige además el código 2FA si la cuenta lo tiene (facturas_2fa). Las claves ajenas a auth.users no
+-- borran en cascada, así que borrar una cuenta con datos aquí falla en vez de perderlos.
+-- El texto completo está aplicado en Supabase como «mudanza_facturas_libreta_cocinas»; aquí, lo esencial:
+--   tablas: facturas, presupuestos, med_trabajos, med_fichas, med_adjuntos, med_ajustes (+ trigger med_poner_updated_at)
+--   cubos privados: imagenes (Cocinas, dueño = owner_id) y medidas (Libreta, carpeta = uid)
+--   anon sin permisos; authenticated solo select/insert/update/delete con las reglas RLS de cada tabla.
+-- Mi armario (arm_*) se copió a la base personal; aquí sigue funcionando hasta que se cambie su función.
