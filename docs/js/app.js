@@ -299,6 +299,7 @@ function vistaLogin() {
       <label>Contraseña<input type="password" name="password" autocomplete="current-password" required></label>
       <p class="aviso-rojo" id="loginError" hidden></p>
       <button class="btn primario ancho" type="submit">Entrar</button>
+      ${api.entrarGoogle ? `<button class="btn ancho" type="button" id="conGoogle">Entrar con Google</button>` : ""}
       <button class="btn texto ancho" type="button" id="olvido">He olvidado la contraseña</button>
     </form>
     ${pieCopyright()}
@@ -311,6 +312,19 @@ function vistaLogin() {
     catch (err) { aviso.textContent = mensajeError(err); aviso.hidden = false; return; }
     S.yo = null; router();
 setTimeout(() => { try { sessionStorage.removeItem("pa_recarga"); } catch { /* nada */ } }, 8000);
+  });
+  // Vuelta de Google con error (por ejemplo, una cuenta de Google sin acceso a la app)
+  const vuelta = new URLSearchParams(location.hash.slice(1) || location.search.slice(1));
+  if (vuelta.get("error_description") || vuelta.get("error")) {
+    const aviso = $("#loginError");
+    aviso.textContent = /signup|not allowed/i.test(vuelta.get("error_description") || "")
+      ? "Esa cuenta de Google no tiene acceso. Elige la cuenta del trabajo." : "No se pudo entrar con Google. Inténtalo otra vez.";
+    aviso.hidden = false;
+    history.replaceState(null, "", location.pathname);
+  }
+  $("#conGoogle")?.addEventListener("click", async () => {
+    try { await conCarga("Abriendo Google…", () => api.entrarGoogle()); }
+    catch (err) { const aviso = $("#loginError"); aviso.textContent = mensajeError(err); aviso.hidden = false; }
   });
   $("#olvido").addEventListener("click", async () => {
     const email = $("#fLogin [name=email]").value;

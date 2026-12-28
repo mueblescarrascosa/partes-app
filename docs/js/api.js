@@ -49,6 +49,11 @@ function crearApiSupabase() {
     async entrar(email, password) {
       ok(await sb.auth.signInWithPassword({ email, password }));
     },
+    // Entrar con Google: solo vale para correos que ya tienen cuenta (las altas están cerradas en Supabase).
+    // Al volver, la librería lee la sesión de la dirección y el router pide el código 2FA si hace falta.
+    async entrarGoogle() {
+      ok(await sb.auth.signInWithOAuth({ provider: "google", options: { redirectTo: location.origin + location.pathname, queryParams: { prompt: "select_account" } } }));
+    },
     async salir() { yo = null; lector = false; await sb.auth.signOut(); },
     async recuperar(email) {
       ok(await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname }));
