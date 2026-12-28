@@ -1,0 +1,6 @@
+-- migracion_piedra_rubia.sql (28/12/2026)
+-- Piedra Rubia pasa a esta base desde oocgrmqhqynleemcqctl (ahora en pausa). Aplicado en Supabase como «piedra_rubia».
+-- 12 tablas pr_* (perfiles, ajustes, comuneros, finanzas, pagos, apuntes, gastos, riegos, incidencias, acuerdos,
+-- comunicaciones, titularidad), 3 vistas security_invoker (pr_ultimo_riego, pr_pagos_por_terceros, pr_morosos_reales),
+-- funciones pr_mi_rol / pr_calcula_cuota / pr_recalcula_estado / pr_tras_cambio_pago / pr_toca_actualizado y sus triggers.
+-- RLS: junta lo puede todo; regador lee y apunta riegos, incidencias y apuntes. anon sin permisos.
