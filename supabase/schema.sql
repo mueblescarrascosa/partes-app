@@ -687,3 +687,52 @@ comment on column public.partes.factura_enviada is
 --            fecha, estado_antes, lineas_antes }  (lo «_antes» sirve para reabrirlo tal como estaba)
 alter table public.partes add column if not exists cierre jsonb;
 comment on column public.partes.cierre is 'Fin de servicio sin hacer el trabajo: motivo, nota, si se factura algo y cómo estaba antes (para reabrir)';
+
+-- migracion_permisos_anon.sql (28/12/2026)
+-- Defensa en profundidad: sin sesión (anon) no hay ningún permiso sobre tablas, vistas ni funciones de public.
+-- Las reglas RLS ya lo impedían; esto lo cierra también por si un día falla una regla.
+revoke all on all tables in schema public from anon;
+revoke truncate, trigger, references on all tables in schema public from authenticated;
+alter default privileges in schema public revoke all on tables from anon;
+alter default privileges in schema public revoke truncate, trigger, references on tables from authenticated;
+do $$
+declare f record;
+begin
+  for f in
+    select p.oid::regprocedure as sig
+    from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public'
+      and not exists (select 1 from pg_depend d where d.objid = p.oid and d.deptype = 'e')
+  loop
+    execute format('revoke execute on function %s from public, anon', f.sig);
+    execute format('grant execute on function %s to authenticated, service_role', f.sig);
+  end loop;
+end $$;
+alter default privileges in schema public revoke execute on functions from public, anon;
+revoke execute on function public.rls_auto_enable() from authenticated;
+revoke execute on function public.datos_en_otras_apps(uuid) from authenticated;
+-- migracion_2fa.sql (28/12/2026)
+-- Código en el móvil (2FA, TOTP): quien lo tiene activado necesita haberlo puesto en esta sesión (aal2)
+-- para ser «miembro» del equipo. Sin 2FA activado todo sigue igual. Todas las reglas RLS, las vistas del lector,
+-- el bucket «archivos» y las Edge Functions pasan por estas funciones. En la app: vistaCodigo2fa() y sheet2fa().
+create or replace function public.mfa_cumplida()
+returns boolean language sql stable security definer set search_path = ''
+as $$
+  select coalesce((select auth.jwt() ->> 'aal'), 'aal1') = 'aal2'
+      or not exists (select 1 from auth.mfa_factors f
+                     where f.user_id = (select auth.uid()) and f.status = 'verified');
+$$;
+revoke execute on function public.mfa_cumplida() from public, anon;
+grant execute on function public.mfa_cumplida() to authenticated, service_role;
+create or replace function public.es_miembro()
+returns boolean language sql stable security definer set search_path to 'public'
+as $$ select public.mfa_cumplida() and exists (select 1 from public.miembros where user_id = auth.uid()); $$;
+create or replace function public.es_admin()
+returns boolean language sql stable security definer set search_path to 'public'
+as $$ select public.mfa_cumplida() and exists (select 1 from public.miembros where user_id = auth.uid() and es_admin); $$;
+create or replace function public.es_lector()
+returns boolean language sql stable security definer set search_path to 'public'
+as $$ select public.mfa_cumplida() and exists (select 1 from public.miembros where user_id = auth.uid() and solo_lectura and not es_admin); $$;
+create or replace function public.puede_escribir()
+returns boolean language sql stable security definer set search_path to 'public'
+as $$ select public.mfa_cumplida() and exists (select 1 from public.miembros where user_id = auth.uid() and (es_admin or not solo_lectura)); $$;

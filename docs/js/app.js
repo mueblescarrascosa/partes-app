@@ -200,6 +200,7 @@ function funcionesApp() {
     { g: "Ajustes y copias", i: "💾", t: "Copia de seguridad", d: "Descarga los datos de todos los partes", f: copiaSeguridad, si: admin, k: "backup" },
     { g: "Ajustes y copias", i: "🗂️", t: "Copia completa con archivos (ZIP)", d: "Datos, documentos, fotos y firmas", f: copiaCompleta, si: admin, k: "backup zip fotos" },
     { g: "Mi cuenta", i: "🔑", t: "Cambiar contraseña", f: cambiarPassword, si: real, k: "clave password" },
+    { g: "Mi cuenta", i: "🛡️", t: "Código en el móvil (2FA)", d: "Además de la contraseña, un código de tu móvil", f: sheet2fa, si: real, k: "2fa doble factor seguridad autenticacion" },
     { g: "Mi cuenta", i: "🔢", t: window.PinApp?.tienePin() ? "Cambiar PIN" : "Crear PIN", d: "Para abrir la app sin la contraseña", f: () => window.PinApp?.cambiar(), si: real && !!window.PinApp, k: "pin bloqueo" },
     { g: "Mi cuenta", i: "📲", t: "Instalar como app", d: "Icono en la pantalla de inicio", f: instalarApp, si: !yaInstalada(), k: "instalar" },
     { g: "Mi cuenta", i: "👁", t: lector ? "Demo: volver a usuario normal" : "Demo: simular usuario de solo lectura", f: () => { sessionSet("demoLector", lector ? "0" : "1"); location.hash = "/"; router(); }, si: !real },
@@ -234,9 +235,9 @@ async function vistaTodo() {
   pinta();
 }
 async function cambiarPassword() {
-  const pw = prompt("Nueva contraseña (mínimo 8 caracteres)");
+  const pw = prompt("Nueva contraseña (mínimo 10 letras o números)");
   if (!pw) return;
-  if (pw.length < 8) return toast("Mínimo 8 caracteres", "error");
+  if (pw.length < 10) return toast("Mínimo 10 caracteres", "error");
   await conCarga("Guardando…", () => api.cambiarPassword(pw));
   toast("Contraseña cambiada", "ok"); cerrarSheet();
 }
@@ -250,6 +251,7 @@ async function router() {
   const h = location.hash.slice(1) || "/";
   const ses = await api.sesion();
   if (!ses) return vistaLogin();
+  if ((await api.nivel2fa()).falta) return vistaCodigo2fa();
   if (!S.yo) {
     S.yo = await api.yo();
     try { S.miembros = await api.miembros(); } catch { S.miembros = []; }
@@ -316,6 +318,78 @@ setTimeout(() => { try { sessionStorage.removeItem("pa_recarga"); } catch { /* n
     try { await conCarga("Enviando…", () => api.recuperar(email)); } catch { return; }
     toast("Te hemos enviado un email para cambiar la contraseña", "ok");
   });
+}
+
+// Entrar: después de la contraseña, el código de 6 cifras de la app de autenticación (si lo tiene activado)
+function vistaCodigo2fa() {
+  app.innerHTML = `
+  <div class="login">
+    <div class="login-logo">${I.file}</div>
+    <h1>Código de seguridad</h1>
+    <p class="suave">Abre tu app de autenticación (Google Authenticator, Microsoft Authenticator…) y escribe el código de 6 cifras de «Partes».</p>
+    <form id="f2fa" class="tarjeta">
+      <label>Código<input name="codigo" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required autofocus></label>
+      <p class="aviso-rojo" id="error2fa" hidden></p>
+      <button class="btn primario ancho" type="submit">Entrar</button>
+      <button class="btn texto ancho" type="button" id="salir2fa">Salir</button>
+    </form>
+    ${pieCopyright()}
+  </div>`;
+  $("#f2fa").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const codigo = new FormData(e.target).get("codigo").replace(/\D/g, "");
+    const aviso = $("#error2fa"); aviso.hidden = true;
+    try {
+      const [f] = await api.factores2fa();
+      if (!f) { S.yo = null; return router(); }
+      await conCarga("Comprobando…", () => api.verificar2fa(f.id, codigo));
+    } catch (err) {
+      aviso.textContent = /invalid|expired/i.test(err?.message || "") ? "Código incorrecto o caducado. Espera al siguiente y prueba otra vez." : mensajeError(err);
+      aviso.hidden = false; return;
+    }
+    S.yo = null; router();
+  });
+  $("#salir2fa").onclick = async () => { await api.salir(); S.yo = null; router(); };
+}
+
+// Mi cuenta > Código en el móvil: activar o quitar el 2FA
+async function sheet2fa() {
+  let fs = [];
+  try { fs = await conCarga("Mirando…", () => api.factores2fa()); } catch { return; }
+  if (fs.length) {
+    abrirSheet(`<h2>Código en el móvil</h2>
+      <p>✅ Activado. Al entrar con la contraseña en un móvil nuevo te pedirá también el código de tu app de autenticación.</p>
+      <p class="suave">Si quitas el código, para entrar bastará la contraseña.</p>
+      <button class="btn ancho" id="quitar2fa">Quitar el código</button>`);
+    $("#quitar2fa").onclick = async () => {
+      if (!confirm("¿Quitar el código en el móvil? Para entrar bastará la contraseña.")) return;
+      try { for (const f of fs) await conCarga("Quitando…", () => api.quitar2fa(f.id)); } catch { return; }
+      toast("Código quitado", "ok"); cerrarSheet();
+    };
+    return;
+  }
+  abrirSheet(`<h2>Código en el móvil</h2>
+    <p>Además de la contraseña, al entrar en un móvil nuevo se pedirá un código de 6 cifras que cambia cada 30 segundos. Así, aunque alguien sepa tu contraseña, no puede entrar.</p>
+    <ol class="suave"><li>Instala en tu móvil <b>Google Authenticator</b> o <b>Microsoft Authenticator</b>.</li><li>Pulsa «Empezar» y escanea el código QR con esa app.</li><li>Escribe el código de 6 cifras que te enseña.</li></ol>
+    <button class="btn primario ancho" id="empezar2fa">Empezar</button>`);
+  $("#empezar2fa").onclick = async () => {
+    let r;
+    try { r = await conCarga("Preparando…", () => api.activar2fa()); } catch { return; }
+    abrirSheet(`<h2>Escanea el código</h2>
+      <p class="suave">Con la app de autenticación: «Añadir» › «Escanear código QR».</p>
+      <div style="background:#fff;padding:10px;border-radius:12px;width:220px;margin:8px auto"><img src="${esc(r.totp.qr_code)}" alt="Código QR" style="width:200px;height:200px;display:block"></div>
+      <p class="suave">Si no puedes escanearlo, escribe a mano esta clave en la app:<br><code style="user-select:all;word-break:break-all">${esc(r.totp.secret)}</code></p>
+      <form id="f2faAlta"><label>Código de 6 cifras<input name="codigo" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required></label>
+      <p class="aviso-rojo" id="error2faAlta" hidden></p>
+      <button class="btn primario ancho" type="submit">Activar</button></form>`);
+    $("#f2faAlta").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const aviso = $("#error2faAlta"); aviso.hidden = true;
+      try { await conCarga("Comprobando…", () => api.verificar2fa(r.id, new FormData(e.target).get("codigo").replace(/\D/g, ""))); }
+      catch (err) { aviso.textContent = /invalid|expired/i.test(err?.message || "") ? "Código incorrecto. Espera al siguiente y prueba otra vez." : mensajeError(err); aviso.hidden = false; return; }
+      toast("Código en el móvil activado", "ok"); cerrarSheet();
+    });
+  };
 }
 
 function vistaSinAcceso() {
@@ -1504,6 +1578,7 @@ function menuUsuario() {
       ${S.yo?.es_admin ? '<button class="btn primario ancho" id="irAjustes">⚙️ Ajustes y usuarios</button>' : ""}
       ${esAdmin() ? '<button class="btn ancho" id="irFact">💶 Facturación mensual</button>' : ""}
       ${api.modo === "supabase" ? '<button class="btn ancho" id="cambiarPw">Cambiar contraseña</button>' : ""}
+      ${api.modo === "supabase" ? '<button class="btn ancho" id="ir2fa">🛡️ Código en el móvil (2FA)</button>' : ""}
       ${api.modo === "supabase" && window.PinApp ? `<button class="btn ancho" id="cambiarPin">${window.PinApp.tienePin() ? "Cambiar PIN" : "Crear PIN"}</button>` : ""}
       ${yaInstalada() ? "" : '<button class="btn ancho" id="instalarMenu">Instalar como app</button>'}
       ${esLector() ? "" : `<button class="btn ancho" id="irPapelera">🗑 Papelera (partes borrados)</button>
@@ -1521,6 +1596,7 @@ function menuUsuario() {
   $("#irFact", s)?.addEventListener("click", () => { cerrarSheet(); location.hash = "/facturacion"; });
   $("#instalarMenu", s)?.addEventListener("click", instalarApp);
   $("#cambiarPw", s)?.addEventListener("click", cambiarPassword);
+  $("#ir2fa", s)?.addEventListener("click", () => { cerrarSheet(); sheet2fa(); });
   $("#cambiarPin", s)?.addEventListener("click", () => { cerrarSheet(); window.PinApp?.cambiar(); });
 }
 

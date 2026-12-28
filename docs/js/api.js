@@ -54,6 +54,21 @@ function crearApiSupabase() {
       ok(await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname }));
     },
     async cambiarPassword(password) { ok(await sb.auth.updateUser({ password })); },
+    // Código en el móvil (2FA, TOTP). Supabase exige el código (aal2) a quien lo tiene activado: ver mfa_cumplida().
+    async nivel2fa() {
+      const { data, error } = await sb.auth.mfa.getAuthenticatorAssuranceLevel();
+      if (error) return { falta: false };
+      return { falta: data.nextLevel === "aal2" && data.currentLevel !== "aal2", activo: data.nextLevel === "aal2" };
+    },
+    async factores2fa() { return (ok(await sb.auth.mfa.listFactors()).totp || []).filter((f) => f.status === "verified"); },
+    async activar2fa() {
+      // Los intentos que se quedaron a medias estorban: se quitan antes de empezar otro
+      const todos = ok(await sb.auth.mfa.listFactors()).all || [];
+      for (const f of todos.filter((x) => x.status !== "verified")) await sb.auth.mfa.unenroll({ factorId: f.id });
+      return ok(await sb.auth.mfa.enroll({ factorType: "totp", friendlyName: "Partes " + new Date().toISOString().slice(0, 16) }));
+    },
+    async verificar2fa(factorId, code) { ok(await sb.auth.mfa.challengeAndVerify({ factorId, code })); },
+    async quitar2fa(factorId) { ok(await sb.auth.mfa.unenroll({ factorId })); },
     async yo() {
       if (yo) return yo;
       const { data: { user } } = await sb.auth.getUser();
@@ -259,6 +274,8 @@ function crearApiDemo() {
     async sesion() { return { user: YO }; },
     onAuth() {},
     async entrar() {}, async salir() {}, async recuperar() {}, async cambiarPassword() {},
+    async nivel2fa() { return { falta: false, activo: false }; }, async factores2fa() { return []; },
+    async activar2fa() { throw new Error("En el modo demo no hay código en el móvil"); }, async verificar2fa() {}, async quitar2fa() {},
     async yo() { return YO; },
     async miembros() { return [YO, { user_id: "demo2", nombre: "Técnico 2" }]; },
     async listarPartes() { return db.partes.filter((p) => !p.borrado_at).sort((a, b) => b.updated_at.localeCompare(a.updated_at)); },

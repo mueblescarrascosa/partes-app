@@ -23,10 +23,12 @@
   const APP = d.app || 'app', NOMBRE = d.nombre || 'la app';
   const CLAVE = 'mc-pin-v1', CLAVE_NO = 'mc-pin-no', CLAVE_OK = 'mc-pin-ok-' + APP;
   const FALLOS_MAX = 5, ITER = 150000, MINUTOS = Number(d.minutos) || 5, REPREGUNTAR_DIAS = 7;
+  // data-sesion: una o varias claves de localStorage separadas por «|» (basta con que haya una)
+  const CLAVES_SES = (d.sesion || '').split('|').map(x => x.trim()).filter(Boolean);
   const cfg = {
-    haySesion: d.sesion ? () => { try { return !!localStorage.getItem(d.sesion); } catch (e) { return false; } } : null,
+    haySesion: CLAVES_SES.length ? () => { try { return CLAVES_SES.some(k => !!localStorage.getItem(k)); } catch (e) { return false; } } : null,
     verificar: null,
-    correo: () => { try { const s = JSON.parse(localStorage.getItem(d.sesion) || 'null'); return (s && (s.user && s.user.email || s.correo || s.email)) || ''; } catch (e) { return ''; } }
+    correo: () => { try { const s = JSON.parse(localStorage.getItem(CLAVES_SES[0]) || 'null'); return (s && (s.user && s.user.email || s.correo || s.email)) || ''; } catch (e) { return ''; } }
   };
 
   const ls = {
@@ -48,18 +50,33 @@
   async function sesionAbierta() { try { return cfg.haySesion ? !!(await cfg.haySesion()) : false; } catch (e) { return false; } }
 
   // Comprobar la contraseña de la cuenta contra Supabase (sin tocar la sesión de la app)
+  // Si la cuenta tiene el código en el móvil (2FA), devuelve lo necesario para pedirlo; si no, true.
+  const BASE = (d.supa || '').replace(/\/+$/, '');
   async function verificarSupabase(correo, clave) {
     if (!d.supa || !d.anon) throw new Error('Esta app no sabe comprobar la contraseña.');
     let r;
     try {
-      r = await fetch(d.supa.replace(/\/+$/, '') + '/auth/v1/token?grant_type=password', {
+      r = await fetch(BASE + '/auth/v1/token?grant_type=password', {
         method: 'POST', headers: { apikey: d.anon, 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: correo, password: clave })
       });
     } catch (e) { throw new Error('Sin conexión. Para comprobar la contraseña hace falta internet.'); }
-    if (r.ok) return true;
     if (r.status === 429) throw new Error('Demasiados intentos. Espera unos minutos.');
-    throw new Error('Correo o contraseña incorrectos.');
+    if (!r.ok) throw new Error('Correo o contraseña incorrectos.');
+    const j = await r.json().catch(() => ({}));
+    const f = ((j.user && j.user.factors) || []).find(x => x.status === 'verified' && x.factor_type === 'totp');
+    return f ? { token: j.access_token, factor: f.id } : true;
+  }
+  async function verificarCodigo(p, codigo) {
+    const h = { apikey: d.anon, 'Content-Type': 'application/json', Authorization: 'Bearer ' + p.token };
+    try {
+      const c = await fetch(BASE + '/auth/v1/factors/' + p.factor + '/challenge', { method: 'POST', headers: h, body: '{}' });
+      const cj = await c.json().catch(() => ({}));
+      if (!c.ok || !cj.id) throw new Error('No se ha podido pedir el código. Inténtalo otra vez.');
+      const v = await fetch(BASE + '/auth/v1/factors/' + p.factor + '/verify', { method: 'POST', headers: h, body: JSON.stringify({ challenge_id: cj.id, code: codigo }) });
+      if (!v.ok) throw new Error('Código incorrecto o caducado. Espera al siguiente y prueba otra vez.');
+    } catch (e) { if (e instanceof TypeError) throw new Error('Sin conexión.'); throw e; }
+    return true;
   }
 
   /* ---------- pantalla ---------- */
@@ -165,18 +182,24 @@ html.mc-pin-on body>*:not(#mc-pin){visibility:hidden!important}
     c.innerHTML = `<div class="c"><div class="ic">🔑</div><h2>${esc(NOMBRE)}</h2><p>${esc(texto)}</p>
       <form novalidate>${conCorreo ? `<input type="email" name="u" autocomplete="username" placeholder="Correo" value="${esc(correo)}">` : `<input type="text" name="u" autocomplete="username" value="${esc(correo)}" hidden>`}
       <input type="password" name="p" autocomplete="current-password" placeholder="Contraseña" required>
+      <input type="text" name="k" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="Código de 6 cifras de tu app de autenticación" hidden>
       <div class="er" aria-live="polite"></div><button class="bt" type="submit">Entrar</button></form>
       ${(pinGuardado() || {}).f >= FALLOS_MAX ? '' : '<button type="button" class="ln" data-v>Volver al PIN</button>'}</div>`;
     const f = c.querySelector('form'), er = c.querySelector('.er');
     const v = c.querySelector('[data-v]'); if (v) v.onclick = bloquear;
     setTimeout(() => { const i = f.querySelector(conCorreo && !correo ? '[name=u]' : '[name=p]'); if (i) i.focus(); }, 50);
+    let falta2fa = null;   // tras la contraseña, si la cuenta tiene el código en el móvil
     f.onsubmit = async e => {
       e.preventDefault(); er.textContent = 'Comprobando…';
       const u = f.u.value.trim(), p = f.p.value;
       if (!p || (conCorreo && !u)) { er.textContent = 'Escribe ' + (conCorreo ? 'el correo y ' : '') + 'la contraseña.'; return; }
       try {
-        if (cfg.verificar) { if (!(await cfg.verificar(p))) throw new Error('Esa no es la contraseña.'); }
-        else await verificarSupabase(u, p);
+        if (falta2fa) await verificarCodigo(falta2fa, f.k.value.replace(/\D/g, ''));
+        else if (cfg.verificar) { if (!(await cfg.verificar(p))) throw new Error('Esa no es la contraseña.'); }
+        else {
+          const r = await verificarSupabase(u, p);
+          if (r !== true) { falta2fa = r; f.k.hidden = false; f.p.readOnly = true; f.k.focus(); er.textContent = 'Ahora el código de 6 cifras de tu app de autenticación.'; return; }
+        }
       } catch (x) { er.textContent = (x && x.message) || String(x); return; }
       ls.set(CLAVE, null);             // el PIN viejo deja de valer
       desbloqueada();
